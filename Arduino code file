@@ -1,0 +1,107 @@
+/*
+  Freshness_MQ3.ino
+  - MQ sensor baseline calibration at startup
+  - Smooth mapping to Freshness% (100 → 0)
+  - LED & Buzzer alarm patterns:
+      Fresh > 60%: no alarm
+      60% >= Fresh > 40%: beep every 2s + LED blink every 2s
+      40% >= Fresh > 20%: beep every 1s + LED blink every 1s
+      Fresh <= 20%: continuous beep + LED ON
+  - Serial output: sensorValue,freshness,status\n
+*/
+
+const int MQ_PIN   = A0;
+const int LED_PIN  = 8;
+const int BUZ_PIN  = 9;
+
+int baseline = 0;
+unsigned long lastTick = 0;
+
+// timing for beeps/blinks
+const unsigned long INTERVAL_2S = 2000;
+const unsigned long INTERVAL_1S = 1000;
+
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZ_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+  digitalWrite(BUZ_PIN, LOW);
+
+  Serial.begin(9600);
+
+  // Welcome message in Serial
+  Serial.println("Freshness monitor starting - calibrating baseline...");
+
+  // Baseline calibration: average samples (do this in clean air)
+  long sum = 0;
+  const int SAMPLES = 100;
+  delay(200); // short wait
+  for (int i = 0; i < SAMPLES; i++) {
+    sum += analogRead(MQ_PIN);
+    delay(30); // small spacing
+  }
+  baseline = sum / SAMPLES;
+  Serial.print("Baseline=");
+  Serial.println(baseline);
+  delay(500);
+}
+
+void loop() {
+  int sensor = analogRead(MQ_PIN);
+  int relative = sensor - baseline;          // how much above clean-air baseline
+  if (relative < 0) relative = 0;
+
+  // Map relative (0 .. 600) to damage% (0 .. 100) then freshness = 100 - damage
+  // Tune the "600" upper range if your sensor saturates earlier/later.
+  int damage = map(relative, 0, 600, 0, 100);
+  if (damage < 0) damage = 0;
+  if (damage > 100) damage = 100;
+  int freshness = 100 - damage;
+
+  // Determine status
+  String status = "SAFE";
+  unsigned long now = millis();
+
+  if (freshness > 60) {
+    status = "SAFE";
+    digitalWrite(LED_PIN, LOW);
+    noTone(BUZ_PIN);
+  }
+  else if (freshness <= 60 && freshness > 40) {
+    status = "WARN";
+    // Beep & blink every 2s (200ms beep)
+    if (now - lastTick >= INTERVAL_2S) {
+      lastTick = now;
+      tone(BUZ_PIN, 1000, 200); // 200 ms beep
+      digitalWrite(LED_PIN, HIGH);
+      delay(200);
+      digitalWrite(LED_PIN, LOW);
+    }
+  }
+  else if (freshness <= 40 && freshness > 20) {
+    status = "RISK";
+    // Beep & blink every 1s
+    if (now - lastTick >= INTERVAL_1S) {
+      lastTick = now;
+      tone(BUZ_PIN, 1000, 200); // 200 ms beep
+      digitalWrite(LED_PIN, HIGH);
+      delay(200);
+      digitalWrite(LED_PIN, LOW);
+    }
+  }
+  else { // freshness <= 20
+    status = "SPOILED";
+    digitalWrite(LED_PIN, HIGH);
+    tone(BUZ_PIN, 1000); // continuous
+  }
+
+  // Send serial line: sensor,freshness,status
+  Serial.print(sensor);
+  Serial.print(",");
+  Serial.print(freshness);
+  Serial.print(",");
+  Serial.println(status);
+
+  // small loop delay for stability
+  delay(100);
+}
